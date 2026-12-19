@@ -702,13 +702,51 @@ class EventProxy:
             return "分集洗版"
         return ""
 
+    def _on_transfer_pending_action(self, data):
+        """处理 MpTtdLink 转存待定登记/解除事件（只认 subscribe_id 精确匹配）。"""
+        subscribe_oper = self.get("subscribe_oper")
+        lifecycle = self.get("lifecycle")
+        if not subscribe_oper or not lifecycle:
+            logger.warning("转存待定：订阅助手生命周期未就绪，本次登记/解除跳过"
+                           "（MpTtdLink 周期重申会补登记）")
+            return
+        try:
+            sid = int(data.get("subscribe_id"))
+        except (TypeError, ValueError):
+            logger.warning(f"转存待定：事件缺少有效 subscribe_id，忽略：{data.get('action')}")
+            return
+        subscribe = subscribe_oper.get(sid)
+        if not subscribe:
+            logger.warning(f"转存待定：订阅 {sid} 不存在，忽略 {data.get('action')}")
+            return
+        reason = str(data.get("reason") or "转存待入库")[:120]
+        if data.get("action") == "transfer_pending_mark":
+            episodes = self._normalize_episodes(data.get("episodes"))
+            meta = {"episodes": episodes}
+            submitted_at = data.get("submitted_at")
+            if isinstance(submitted_at, (int, float)) and submitted_at > 0:
+                meta["submitted_at"] = float(submitted_at)
+            if data.get("via"):
+                meta["via"] = str(data.get("via"))[:60]
+            lifecycle.mark_transfer_pending(subscribe, reason=reason, meta=meta)
+        else:
+            lifecycle.clear_transfer_pending(sid, reason=reason)
+
     def on_plugin_action(self, event):
-        """PluginAction → /subscribe_toggle 切换订阅启用(R)/禁用(S)状态。
+        """PluginAction → /subscribe_toggle 切换订阅状态；另接 MpTtdLink 转存待定登记/解除。
 
         关键字为纯数字按订阅 id 匹配、否则按名称匹配；命中唯一则切换并通知，命中多个则回列表让用户带 id 重试。
+        transfer_pending_mark/clear（v1.0.5）：MpTtdLink 提交 TTD 转存成功后登记
+        transfer_pending 来源进 P，整理成功/失败终局/2 小时超时后解除；走生命周期
+        多来源仲裁，不误释放 download_pending/guard_veto/pending_judge。
         """
         data = event.event_data
-        if not isinstance(data, dict) or data.get("action") != "subscribe_toggle":
+        if not isinstance(data, dict):
+            return
+        if data.get("action") in ("transfer_pending_mark", "transfer_pending_clear"):
+            self._on_transfer_pending_action(data)
+            return
+        if data.get("action") != "subscribe_toggle":
             return
         subscribe_oper = self.get("subscribe_oper")
         if not subscribe_oper:

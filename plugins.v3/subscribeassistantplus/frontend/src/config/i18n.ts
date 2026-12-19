@@ -423,7 +423,11 @@ const englishFields: Record<ConfigKey, EnglishFieldText> = {
   ],
   best_version_movie_remaining_days: [
     'Movie upgrade time limit (days)',
-    'Stop movie upgrade subscriptions after this period; 0 means unlimited',
+    'Stop movie upgrade subscriptions not yet judged complete after this period; 0 means unlimited',
+  ],
+  best_version_movie_top_remaining_days: [
+    'Movie upgrade time limit, judged complete (days)',
+    'Time limit for movie upgrades already judged complete (top priority 100); default 3 days, 0 means unlimited',
   ],
   best_version_tv_remaining_days: [
     'Full-season upgrade time limit (days)',

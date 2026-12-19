@@ -98,8 +98,10 @@ export interface SaeConfig {
   paused_probe_interval_hours: number
   /** 洗版类型 */
   best_version_type: string
-  /** 电影洗版时限（天） */
+  /** 电影洗版时限（天，未判定洗版完成） */
   best_version_movie_remaining_days: number
+  /** 电影洗版时限（天，已判定洗版完成/顶档） */
+  best_version_movie_top_remaining_days: number
   /** 全集洗版时限（天） */
   best_version_tv_remaining_days: number
   /** 分集洗版时限（天） */
@@ -205,6 +207,7 @@ export const configDefaults: SaeConfig = {
   "paused_probe_interval_hours": 72,
   "best_version_type": "no",
   "best_version_movie_remaining_days": 0,
+  "best_version_movie_top_remaining_days": 3,
   "best_version_tv_remaining_days": 0,
   "best_version_episode_remaining_days": 0,
   "best_version_episode_to_full": false,

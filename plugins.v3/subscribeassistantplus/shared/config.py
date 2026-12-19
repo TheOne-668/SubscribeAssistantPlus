@@ -467,8 +467,17 @@ class PluginConfig:
 
     @property
     def best_version_movie_remaining_days(self) -> int:
-        """电影洗版时限：达到天数后自动终止，有下载则按最新时间计；0=不限。"""
+        """电影洗版时限（未判定洗版完成）：达到天数后自动终止，有下载则按最新时间计；0=不限。"""
         return self.get_int("best_version_movie_remaining_days", 0)
+
+    @property
+    def best_version_movie_top_remaining_days(self) -> int:
+        """电影洗版时限（已判定洗版完成/顶档 current_priority>=100）：默认 3 天；0=不限。
+
+        与未判定完成（best_version_movie_remaining_days，默认配置 7 天）区分：
+        顶档说明已拿到最优版，只留 3 天窗口找更优；未顶档留满普通时限。
+        """
+        return max(0, self.get_int("best_version_movie_top_remaining_days", 3))
 
     @property
     def best_version_tv_remaining_days(self) -> int:

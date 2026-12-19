@@ -295,6 +295,29 @@ class SubscribeLifecycleCoordinator:
         changed = self._pending_state.mark_active(subscribe, source="download_pending", reason=reason)
         return LifecycleResult(changed=changed, state="P" if changed else None, reason=reason)
 
+    def mark_transfer_pending(self, subscribe, reason: str = "转存待入库",
+                              meta: Optional[dict] = None) -> LifecycleResult:
+        """登记转存待入库来源（MpTtdLink 提交 TTD 转存成功后经事件调用）。
+
+        与 download_pending 同级多来源仲裁：任一来源未解除都保持 P，
+        本来源解除不误释放其他来源。暂停（S）订阅不被转存待定覆盖，
+        避免把用户/播出暂停误改成待定；MpTtdLink 侧记录仍保留并负责超时释放。
+        """
+        if getattr(subscribe, "state", None) == "S":
+            detail(f"转存待定：{_format_lifecycle_subscribe(subscribe)} 当前暂停（S），不覆盖为待定（P）")
+            return LifecycleResult(state="S", reason=reason)
+        changed = self._pending_state.mark_active(
+            subscribe, source="transfer_pending", reason=reason, meta=meta)
+        return LifecycleResult(changed=changed, state="P", reason=reason)
+
+    def clear_transfer_pending(self, subscribe_id: int, reason: str = "") -> LifecycleResult:
+        """按订阅 ID 释放转存待入库来源；仍有其他来源时保持 P。"""
+        subscribe = self._get_subscribe(subscribe_id)
+        if not subscribe:
+            return LifecycleResult(reason=reason)
+        return self.release_pending_source(
+            subscribe, source="transfer_pending", reason=reason)
+
     def clear_download_pending(self, subscribe_id: int, key: str = "", reason: str = "") -> LifecycleResult:
         """按订阅 ID 释放下载待定来源；下载任务明细键由下载模块自身维护。"""
         subscribe = self._get_subscribe(subscribe_id)

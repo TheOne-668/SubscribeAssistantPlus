@@ -103,7 +103,7 @@ class SubscribeAssistantPlus(_PluginBase):
     # 插件图标
     plugin_icon = "subscribeassistantplus.png"
     # 插件版本
-    plugin_version = "1.0.2"
+    plugin_version = "1.0.5"
     _site_cache_candidate_helper_warned = False
     # 插件作者
     plugin_author = "InfinityPacer（原作者）/ 本地 fork"
@@ -438,6 +438,7 @@ class SubscribeAssistantPlus(_PluginBase):
             mode=cfg.completion_guard_mode,
             pending_download_enabled=cfg.pending_download_enabled,
             resolve_missing_fn=self._resolve_subscribe_missing,
+            movie_wash_completion_allowed_fn=self._movie_wash_completion_allowed,
         )
         recognition_guard = RecognitionGuard(
             settings=RecognitionSettings(
@@ -826,9 +827,31 @@ class SubscribeAssistantPlus(_PluginBase):
         self._task_manager.update("subscribes", set_anchor)
         return now
 
+    def _movie_wash_completion_allowed(self, subscribe) -> bool:
+        """电影洗版完成放行判断：时限未配置（0=不限）不拦截，配置了则满时限才放行。
+
+        MP 对电影洗版以 current_priority==100 直接判完成；TTD 转存入库的电影
+        优先级一提交就可能记到 100，会跳过洗版期直接进历史。守卫据此否决，
+        洗版巡检在时限到期后标记完成，下一次完成检查再放行。
+        时限区分：已判定完成（顶档 100）默认 3 天，未判定完成配置 7 天。
+        """
+        if not self._config or not self._best_version_timeout_days(subscribe):
+            return True
+        return self._best_version_overdue(subscribe)
+
     def _best_version_timeout_days(self, subscribe) -> int:
-        """按媒体类型读取洗版时限。"""
+        """按媒体类型读取洗版时限。
+
+        电影区分判定状态：current_priority>=100 已判定洗版完成（顶档）
+        用顶档时限（默认 3 天）；未判定完成用普通电影洗版时限（配置 7 天）。
+        """
         if resolve_subscribe_media_type(subscribe) == MediaType.MOVIE:
+            try:
+                priority = int(getattr(subscribe, "current_priority", None) or 0)
+            except (TypeError, ValueError):
+                priority = 0
+            if priority >= 100:
+                return self._config.best_version_movie_top_remaining_days
             return self._config.best_version_movie_remaining_days
         if is_tv_episode_best_version_subscribe(subscribe):
             return self._config.best_version_episode_remaining_days
@@ -980,23 +1003,27 @@ class SubscribeAssistantPlus(_PluginBase):
 
     @staticmethod
     def _pending_release_sources(task: dict) -> list[str]:
-        """返回需要通过待定判定器复核的业务待定来源。"""
+        """返回需要通过待定判定器复核的业务待定来源。
+
+        download_pending / transfer_pending 由各自业务解除（下载整理完成、
+        MpTtdLink 转存整理成功/失败终局/超时），不走待定判定器复核；
+        只有这两类来源时返回空，避免巡检误释放。
+        """
         sources = task.get("pending_sources") if isinstance(task, dict) else None
         if isinstance(sources, dict) and sources:
-            ordered_sources = [
+            return [
                 source for source in ("pending_judge", "guard_veto")
                 if source in sources
             ]
-            return ordered_sources or ["pending_judge"]
         source = task.get("source") if isinstance(task, dict) else None
         if source in ("pending_judge", "guard_veto"):
             return [source]
-        return ["pending_judge"]
+        return []
 
     def run_pending_release(self):
         """待定释放巡检：活跃来源走待定判定器，残留观察记录只做清理。
 
-        PendingStateCoordinator 对 download_pending、pending_judge、guard_veto 做多来源仲裁；
+        PendingStateCoordinator 对 download_pending、transfer_pending、pending_judge、guard_veto 做多来源仲裁；
         guard_veto 退出必须经完成证据流水线复核，孤儿观察记录不参与状态释放。
         """
         detail("待定释放巡检：开始")
@@ -1404,6 +1431,8 @@ class SubscribeAssistantPlus(_PluginBase):
         """订阅完成检查 → 完成守卫（链式事件，可否决完成）。"""
         if self._event_proxy:
             self._event_proxy.on_completion_check(event)
+        else:
+            logger.warning("完成守卫：事件代理未就绪（插件重启窗口），本次完成检查未拦截")
 
     @eventmanager.register(ChainEventType.SubscribeEpisodesRefresh)
     def on_episodes_refresh(self, event):

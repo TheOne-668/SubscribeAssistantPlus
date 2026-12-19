@@ -721,7 +721,14 @@ export const fields: FieldMeta[] = [
     "label": "电影洗版时限（天）",
     "group": "bestVersion",
     "kind": "number",
-    "hint": "电影洗版订阅达到指定天数后自动终止，有下载则按最新时间计算，为0时不限"
+    "hint": "未判定洗版完成的电影洗版订阅达到指定天数后自动终止，有下载则按最新时间计算，为0时不限"
+  },
+  {
+    "key": "best_version_movie_top_remaining_days",
+    "label": "电影洗版时限·已判定完成（天）",
+    "group": "bestVersion",
+    "kind": "number",
+    "hint": "已判定洗版完成（顶档优先级100）的电影洗版时限，默认3天，为0时不限"
   },
   {
     "key": "best_version_tv_remaining_days",

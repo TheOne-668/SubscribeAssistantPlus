@@ -155,6 +155,7 @@ const sectionDefinitions: Record<GroupKey, SectionDefinition[]> = {
       keys: [
         'best_version_type',
         'best_version_movie_remaining_days',
+        'best_version_movie_top_remaining_days',
         'best_version_tv_remaining_days',
         'best_version_episode_remaining_days',
       ],

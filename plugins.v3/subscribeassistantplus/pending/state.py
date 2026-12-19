@@ -15,7 +15,8 @@ class PendingStateCoordinator:
     """多来源待定状态协调器。
 
     pending_sources 记录各业务域的活跃来源；任一来源存在时保持待定（P），最后一个来源清除后才恢复启用（R），
-    避免 download_pending、pending_judge 与 guard_veto 互相误释放。
+    避免 download_pending、transfer_pending、pending_judge 与 guard_veto 互相误释放。
+    transfer_pending（转存待入库）由 MpTtdLink 经 PluginAction 事件登记/解除（v1.0.5）。
     """
 
     def __init__(self, task_data_read: Callable, task_data_update: Callable,
@@ -25,8 +26,13 @@ class PendingStateCoordinator:
         self._update = task_data_update
         self._subscribe_oper = subscribe_oper
 
-    def mark_active(self, subscribe, source: str, reason: str = "") -> bool:
-        """记录一个待定原因，并把主订阅状态同步为待定（P）。"""
+    def mark_active(self, subscribe, source: str, reason: str = "",
+                    meta: Optional[dict] = None) -> bool:
+        """记录一个待定原因，并把主订阅状态同步为待定（P）。
+
+        meta 为来源附加信息（如 transfer_pending 的已提交集/提交时间），
+        合并进该来源记录；重复登记时 since 保持首次时间，meta 以新值覆盖同名键。
+        """
         if not subscribe or not source:
             return False
         sid = str(subscribe.id)
@@ -35,11 +41,15 @@ class PendingStateCoordinator:
         def updater(data: dict) -> dict:
             task = data.get(sid, {})
             sources = self._normalize_sources(task)
-            sources[source] = {
+            entry = dict(sources.get(source) or {})
+            entry.update({
                 "reason": reason,
-                "since": sources.get(source, {}).get("since") or now,
+                "since": entry.get("since") or now,
                 "updated_at": now,
-            }
+            })
+            if isinstance(meta, dict):
+                entry.update(meta)
+            sources[source] = entry
             task["pending_sources"] = sources
             task["state"] = "P"
             task["source"] = self._primary_source(sources)
@@ -218,7 +228,8 @@ class PendingStateCoordinator:
     @staticmethod
     def _primary_source(sources: dict) -> Optional[str]:
         """选择写回单 source 字段的主来源，保证待定状态读取结果稳定。"""
-        for source in ("pending_judge", "guard_veto", "download_pending"):
+        for source in ("pending_judge", "guard_veto", "download_pending",
+                       "transfer_pending"):
             if source in sources:
                 return source
         return next(iter(sources), None)
@@ -230,5 +241,6 @@ class PendingStateCoordinator:
             "pending_judge": "剧集信息待确认",
             "guard_veto": "完成前观察",
             "download_pending": "下载还未整理入库",
+            "transfer_pending": "转存待入库",
         }
         return labels.get(source or "", source or "未知原因")

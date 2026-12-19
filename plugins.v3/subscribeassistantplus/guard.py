@@ -24,7 +24,8 @@ class CompletionGuard:
                  timeout_manager: PendingTimeoutManagerProtocol,
                  mode: str = "balanced",
                  pending_download_enabled: bool = True,
-                 resolve_missing_fn: Callable = None):
+                 resolve_missing_fn: Callable = None,
+                 movie_wash_completion_allowed_fn: Callable = None):
         """保存完成守卫依赖与下载中待定开关。"""
         self.evidence_pipeline = evidence_pipeline
         self.has_active_downloads_fn = has_active_downloads_fn
@@ -33,6 +34,7 @@ class CompletionGuard:
         self.mode = mode
         self.pending_download_enabled = pending_download_enabled
         self.resolve_missing_fn = resolve_missing_fn
+        self.movie_wash_completion_allowed_fn = movie_wash_completion_allowed_fn
 
     def handle(self, event):
         """CompletionCheck 链式事件处理入口：主程序只读取 event.event_data 上的输出字段。
@@ -56,6 +58,24 @@ class CompletionGuard:
             data.cancel = True
             data.source = "subscribeassistantplus"
             data.reason = "存在进行中的下载，等待下载完成并转移入库"
+            return
+
+        # 电影洗版：MP 在 current_priority==100 时会直接判定洗版完成移入历史，
+        # 但口径是已下载/入库后纳入洗版时限继续找更优版（顶档判定完成默认 3 天、未判定完成 7 天），
+        # 时限未满前否决完成；不进待定（P），保持订阅活跃可继续洗版搜索。
+        if (
+            media_type == MediaType.MOVIE
+            and getattr(subscribe, "best_version", None)
+            and self.movie_wash_completion_allowed_fn is not None
+            and not self.movie_wash_completion_allowed_fn(subscribe)
+        ):
+            logger.info(
+                f"完成守卫：{format_subscribe(subscribe)} 电影洗版时限未满，"
+                "否决完成，保留订阅继续洗版"
+            )
+            data.cancel = True
+            data.source = "subscribeassistantplus"
+            data.reason = "电影洗版时限未满，保留订阅继续洗版"
             return
 
         if media_type != MediaType.TV or is_full_best_version_subscribe(subscribe):
