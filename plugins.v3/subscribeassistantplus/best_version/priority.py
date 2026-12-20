@@ -1,4 +1,5 @@
 """订阅下载事实管理：记录回填入口与按种子基线。"""
+import hashlib
 from typing import Callable, Optional
 
 from app.chain.subscribe import SubscribeChain
@@ -85,6 +86,27 @@ class PriorityManager:
             )
             update_subscribe(self._subscribe_oper, subscribe.id, payload)
 
+    @staticmethod
+    def _normalize_torrent_key(torrent_id) -> str:
+        """v1.0.7（Phase 1 R-08）：严禁将含 passkey/token/URL 的种子标识明文落库或写日志。"""
+        raw = str(torrent_id or "").strip()
+        if not raw:
+            return ""
+        lower = raw.lower()
+        if (
+            "://" in lower
+            or "passkey=" in lower
+            or "authkey=" in lower
+            or "token=" in lower
+            or "sign=" in lower
+            or "secret=" in lower
+            or "apikey=" in lower
+            or "api_key=" in lower
+            or "?" in raw
+        ):
+            return "sha256:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+        return raw
+
     def capture_torrent_baseline(self, subscribe, torrent_id, episodes, contributed_priority,
                                  target_episodes=None):
         """按种子记录洗版优先级基线，用于按集归属回滚。
@@ -95,14 +117,19 @@ class PriorityManager:
         if not torrent_id:
             return
         sid = str(subscribe.id)
+        norm_key = self._normalize_torrent_key(torrent_id)
         ep_priority = self._episode_priority_snapshot(subscribe)
         eps = episodes or target_episodes or []
         ep_baseline = {str(ep): ep_priority.get(str(ep), 0) for ep in eps}
 
         def updater(data: dict) -> dict:
             task = data.get(sid, {})
-            baselines = task.get("priority_baselines", {})
-            baselines[str(torrent_id)] = {
+            raw_baselines = task.get("priority_baselines", {}) or {}
+            # 顺带将存量明文 URL/passkey 键迁移脱敏为 sha256 键
+            baselines = {}
+            for old_k, old_v in raw_baselines.items():
+                baselines[self._normalize_torrent_key(old_k)] = old_v
+            baselines[norm_key] = {
                 "episode_priority_baseline": ep_baseline,
                 "contributed_priority": contributed_priority,
                 "current_priority_baseline": subscribe.current_priority or 0,
@@ -118,8 +145,11 @@ class PriorityManager:
         if not torrent_id:
             return
         sid = str(subscribe.id)
+        raw_key = str(torrent_id)
+        norm_key = self._normalize_torrent_key(torrent_id)
         data = self._read("subscribes")
-        baseline = data.get(sid, {}).get("priority_baselines", {}).get(str(torrent_id))
+        baselines_map = data.get(sid, {}).get("priority_baselines", {}) or {}
+        baseline = baselines_map.get(norm_key) or baselines_map.get(raw_key)
         if not baseline:
             return
         media_type = resolve_subscribe_media_type(subscribe)
@@ -131,7 +161,7 @@ class PriorityManager:
                 # 仅回滚当前值仍等于本种子贡献档位的集；其他种子已升级的集必须保留。
                 if ep_priority.get(ep_key, 0) == contributed:
                     ep_priority[ep_key] = old_value
-            detail(f"洗版事实：{self._format_subscribe_label(subscribe)} 已恢复种子 {torrent_id} 对应集的优先级")
+            detail(f"洗版事实：{self._format_subscribe_label(subscribe)} 已恢复种子 {norm_key} 对应集的优先级")
             current_priority = None
             if is_full_best_version_subscribe(subscribe):
                 current = subscribe.current_priority or 0
@@ -151,12 +181,14 @@ class PriorityManager:
                 payload = {"current_priority": baseline.get("current_priority_baseline", 0)}
                 detail(
                     f"洗版优先级：{self._format_subscribe_label(subscribe)} "
-                    f"已恢复种子 {torrent_id} 的电影优先级 current_priority={payload['current_priority']}"
+                    f"已恢复种子 {norm_key} 的电影优先级 current_priority={payload['current_priority']}"
                 )
                 update_subscribe(self._subscribe_oper, subscribe.id, payload)
 
         def cleaner(d: dict) -> dict:
-            d.get(sid, {}).get("priority_baselines", {}).pop(str(torrent_id), None)
+            bl = d.get(sid, {}).get("priority_baselines", {})
+            bl.pop(norm_key, None)
+            bl.pop(raw_key, None)
             return d
 
         self._update("subscribes", cleaner)

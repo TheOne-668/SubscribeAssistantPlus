@@ -59,28 +59,3 @@
   tmdb_total_episode_sync_interval_hours 默认 6 小时、范围 1–72 小时
   （后端 clamp、前端 min/max），独立 interval job + 加载后首轮，
   改配置热重载生效。旧 MpTtdLink 为每周一轮，本版按用户要求改可调。
-
-### v1.0.3
-
-- 修复电影洗版被 MP 直接判完成：MP 对电影洗版以 current_priority==100
-  判完成，转存入库电影优先级提交即记 100 会跳过洗版期移入历史。
-  完成守卫新增电影洗版时限拦截：best_version_movie_remaining_days
-  配置内未满时限否决完成且不进待定，保留订阅继续洗版；时限到期由
-  洗版巡检标记后放行；时限为 0（不限）不拦截。
-
-### v1.0.4
-
-- 电影洗版时限区分判定状态：current_priority>=100 已判定洗版完成
-  （顶档）默认 3 天（新配置 best_version_movie_top_remaining_days，
-  0=不限，配置页可调），未判定完成仍用
-  best_version_movie_remaining_days（自用配置 7 天）；完成守卫与
-  洗版巡检共用同一区分口径。前端配置页新增顶档时限字段。
-
-### v1.0.5
-
-- 新增转存待定来源 transfer_pending（配 MpTtdLink v2.5.66）：
-  MpTtdLink 经 PluginAction 事件登记/解除，原因「转存待入库」，
-  与 download_pending / guard_veto / pending_judge 多来源仲裁，
-  任一来源未解除保持 P、解除不误释放其他来源；记录已提交集与
-  提交时间，暂停（S）不被覆盖；待定释放巡检不再对仅下载/转存
-  待定误走判定器复核。

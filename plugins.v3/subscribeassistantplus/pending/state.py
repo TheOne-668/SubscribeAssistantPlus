@@ -35,6 +35,22 @@ class PendingStateCoordinator:
         """
         if not subscribe or not source:
             return False
+        # v1.0.7（Phase 1）：暂停（S）态订阅严禁被待定来源覆盖为 P（含并发 TOCTOU 复核）。
+        if getattr(subscribe, "state", None) == "S":
+            logger.info(
+                f"待定状态：{format_subscribe(subscribe)} 当前为暂停（S），拒绝被【{self._source_label(source)}】覆盖为待定（P）"
+            )
+            return False
+        if self._subscribe_oper and hasattr(self._subscribe_oper, "get"):
+            try:
+                fresh = self._subscribe_oper.get(subscribe.id)
+                if fresh is not None and getattr(fresh, "state", None) == "S":
+                    logger.info(
+                        f"待定状态：{format_subscribe(subscribe)} 数据库已为暂停（S），拒绝被【{self._source_label(source)}】覆盖为待定（P）"
+                    )
+                    return False
+            except Exception:
+                pass
         sid = str(subscribe.id)
         now = time.time()
 
@@ -72,6 +88,7 @@ class PendingStateCoordinator:
         if not subscribe or not source:
             return False
         sid = str(subscribe.id)
+        is_paused = getattr(subscribe, "state", None) == "S"
         result = {"active": False, "primary": None}
 
         def updater(data: dict) -> dict:
@@ -81,6 +98,10 @@ class PendingStateCoordinator:
             result["active"] = bool(sources)
             result["primary"] = self._primary_source(sources) if sources else None
             task["pending_sources"] = sources
+            if is_paused or task.get("state") == "S":
+                task["source"] = result["primary"]
+                data[sid] = task
+                return data
             if sources:
                 primary = result["primary"]
                 task["state"] = "P"
@@ -152,28 +173,46 @@ class PendingStateCoordinator:
         return self.clear_all_owned(subscribe, reason=reason)
 
     def clear_for_pause(self, subscribe, reason: str = "") -> bool:
-        """插件暂停覆盖待定时清除待定归属，但不把订阅恢复为 R。"""
+        """插件暂停覆盖待定时清除待定归属，但不把订阅恢复为 R。
+
+        v1.0.7（Phase 1）：系统自动暂停（pre_air/airing_gap/no_download）覆盖 P 时，
+        保留在途 transfer_pending 追踪记录不丢单，仅用户/外部暂停清空全部来源。
+        """
         if not subscribe:
             return False
         sid = str(subscribe.id)
         task = (self._read("subscribes") or {}).get(sid)
         if not task or task.get("state") != "P":
             return False
-        if not self._normalize_sources(task):
+        sources_now = self._normalize_sources(task)
+        if not sources_now:
             return False
+        keep_transfer = (
+            "transfer_pending" in sources_now
+            and not any(k in str(reason or "") for k in ("external", "auto_user", "手动"))
+        )
 
         def updater(data: dict) -> dict:
             current = data.get(sid, {})
-            current["pending_sources"] = {}
+            cur_sources = self._normalize_sources(current)
+            preserved = (
+                {"transfer_pending": cur_sources["transfer_pending"]}
+                if keep_transfer and "transfer_pending" in cur_sources
+                else {}
+            )
+            current["pending_sources"] = preserved
             current["state"] = "S"
-            current["source"] = None
+            current["source"] = "transfer_pending" if preserved else None
             current["reason"] = reason
             current["exit_at"] = time.time()
             data[sid] = current
             return data
 
         self._update("subscribes", updater)
-        logger.info(f"待定状态：{format_subscribe(subscribe)} 被暂停状态覆盖，清理待定归属")
+        if keep_transfer:
+            logger.info(f"待定状态：{format_subscribe(subscribe)} 被系统暂停覆盖，已保留在途转存待定追踪")
+        else:
+            logger.info(f"待定状态：{format_subscribe(subscribe)} 被暂停状态覆盖，清理待定归属")
         return True
 
     def _restore_unowned_pending(self, subscribe, reason: str = "") -> bool:

@@ -66,12 +66,12 @@ export const groups: GroupMeta[] = [
     summary: "下载监控、删种、Tracker 与整理记录清理",
     highRisk: true
   },
-  { key: "pending", title: "订阅待定", icon: "mdi-timer-sand", summary: "下载中与剧集目标未稳定时保持待定" },
+  { key: "pending", title: "订阅待定", icon: "mdi-timer-sand", summary: "下载中、MpTtdLink 转存待入库（超 3h 兜底释放）及剧集目标未稳定时保持待定(P)" },
   {
     key: "pause",
     title: "订阅暂停",
     icon: "mdi-pause-circle-outline",
-    summary: "按用户、上映播出窗口和无下载策略暂停订阅"
+    summary: "按用户、上映播出窗口和无下载策略暂停订阅（进入暂停(S)后将联动阻断 MpTtdLink 与 Re0 门控转存）"
   },
   { key: "completion", title: "订阅补全", icon: "mdi-radar", summary: "站点集数探测与暂停订阅补搜" },
   {

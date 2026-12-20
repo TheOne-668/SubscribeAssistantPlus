@@ -264,7 +264,11 @@ class SubscribeLifecycleCoordinator:
             return LifecycleResult(changed=changed, state="S", reason="external")
         if old_state == "S" and new_state != "S":
             if self._pause_manager:
+                prev_record = self._pause_manager.get_pause_record(subscribe)
                 self._pause_manager.clear_pause_record(subscribe)
+                # v1.0.7（Phase 1）：用户手动恢复自动暂停订阅时，写入 48h 同原因防打回窗口，避免下轮巡检重暂停。
+                if prev_record and prev_record.reason and prev_record.reason != "external":
+                    self._pause_manager.set_resume_guard(subscribe, prev_record.reason, hours=48)
                 return LifecycleResult(changed=True, state=new_state, reason="external")
         return LifecycleResult(state=new_state)
 

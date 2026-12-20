@@ -1,4 +1,5 @@
 """季信息/集信息/播出日期工具函数。"""
+import re
 from datetime import datetime, date
 from typing import Optional
 
@@ -22,12 +23,26 @@ def date_context(label: str, target_date: date, as_of: Optional[date] = None) ->
 
 
 def parse_date(date_str: Optional[str], fmt: str = "%Y-%m-%d") -> Optional[date]:
-    """解析日期字符串，失败返回 None。"""
+    """解析日期字符串或日期对象，兼容豆瓣括号后缀与时间戳，失败返回 None。"""
     if not date_str:
         return None
+    if isinstance(date_str, datetime):
+        return date_str.date()
+    if isinstance(date_str, date):
+        return date_str
+    text = str(date_str).strip()
+    if not text:
+        return None
     try:
-        return datetime.strptime(date_str, fmt).date()
+        return datetime.strptime(text, fmt).date()
     except (ValueError, TypeError):
+        if fmt == "%Y-%m-%d":
+            match = re.search(r"(\d{4}-\d{2}-\d{2})", text)
+            if match:
+                try:
+                    return datetime.strptime(match.group(1), fmt).date()
+                except (ValueError, TypeError):
+                    return None
         return None
 
 

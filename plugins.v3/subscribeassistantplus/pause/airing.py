@@ -48,9 +48,16 @@ class AiringPauseChecker:
         if media_type == MediaType.MOVIE:
             if not self._movie_air_days:
                 return None
-            release_date = parse_date(mediainfo.release_date)
+            release_date = parse_date(getattr(mediainfo, "release_date", None))
             if release_date is None:
-                # 上映日期无法解析时默认暂停，避免在不明窗口期下载
+                # v1.0.7（Phase 1）：老片或已有活跃记录的电影，不应因豆瓣/TMDB 缺精确日期误判 pre_air 暂停。
+                if getattr(subscribe, "note", None) or getattr(subscribe, "last_update", None):
+                    return None
+                raw_year = getattr(mediainfo, "year", None) or getattr(subscribe, "year", None)
+                year_match = re.search(r"(19\d{2}|20\d{2})", str(raw_year or ""))
+                if year_match and int(year_match.group(1)) < today.year:
+                    return None
+                # 上映日期无法解析且无历史年份依据时默认暂停，避免在不明窗口期下载
                 return PauseRecord(
                     reason="pre_air",
                     since=0.0,

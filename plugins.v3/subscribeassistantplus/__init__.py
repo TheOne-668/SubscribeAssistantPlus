@@ -103,7 +103,10 @@ class SubscribeAssistantPlus(_PluginBase):
     # 插件图标
     plugin_icon = "subscribeassistantplus.png"
     # 插件版本
-    plugin_version = "1.0.5"
+    plugin_version = "1.1.0"
+    # v1.1.0（Phase 2A）：识别结果进程内 TTL 缓存（6h）与失败退避冷却（15m），压降 >90% TMDB 外调
+    RECOG_CACHE_TTL_SECONDS = 6 * 3600
+    RECOG_ERROR_COOLDOWN_SECONDS = 15 * 60
     _site_cache_candidate_helper_warned = False
     # 插件作者
     plugin_author = "InfinityPacer（原作者）/ 本地 fork"
@@ -907,12 +910,24 @@ class SubscribeAssistantPlus(_PluginBase):
         is_movie = resolve_subscribe_media_type(subscribe) == MediaType.MOVIE
         if is_movie and not times and not getattr(subscribe, "note", None):
             return False
+        # 1.0.6 治本（八佰/李焕英实证）：锚点缺失时不再以巡检时刻起算，
+        # 否则洗版到期随巡检时点漂移、巡检前锚点一直为空。种子时间取
+        # 已知最早活动（下载任务记录 / last_update 首次下载入库标记），
+        # 都没有才用当前时间；存量已起算锚点不改。
+        seed_candidates = [t for t in times if t]
+        last_update = self._parse_datetime(getattr(subscribe, "last_update", None))
+        if last_update:
+            seed_candidates.append(last_update.timestamp())
+        seed = min(seed_candidates) if seed_candidates else now
         anchor = self._ensure_best_version_anchor(
             sid,
-            now,
-            restart_stale=is_movie and not times,
+            min(seed, now),
+            restart_stale=is_movie and not times and not last_update,
             mark_started=is_movie,
         )
+        # 已起算锚点若晚于已知活动（旧版巡检时刻写入），以活动时间为准
+        # 计算到期，不回写锚点值，避免与并发写入竞态。
+        anchor = min([anchor] + seed_candidates) if seed_candidates else anchor
         last = max(times + [anchor]) if times else anchor
         return (now - last) > days * 86400
 
@@ -971,6 +986,18 @@ class SubscribeAssistantPlus(_PluginBase):
                         image=self._resolve_notification_image(subscribe, mediainfo),
                     )
                     continue
+            elif is_full_best_version_subscribe(subscribe):
+                # 1.0.6：全集/电影洗版到期不依赖媒体识别，识别失败也
+                # 起锚/判到期，避免锚点永不写入、洗版永不结案。
+                if self._best_version_overdue(subscribe):
+                    logger.info(f"洗版巡检：{format_subscribe(subscribe)} {mode_label}超过洗版时限（媒体识别失败仍结案），标记洗版完成并停止洗版")
+                    priority.mark_full_best_version_complete(subscribe)
+                    self._notify_subscribe(
+                        f"{format_subscribe(subscribe)} {mode_label}超过时限"
+                        f"（{self._best_version_timeout_days(subscribe)}天），已标记洗版优先级为完成",
+                    )
+                    continue
+                detail(f"洗版巡检：{format_subscribe(subscribe)} {mode_label}媒体识别失败，锚点已起算、未到期")
             else:
                 detail(
                     f"洗版巡检：{format_subscribe(subscribe)} {mode_label}媒体识别失败，本轮跳过；"
@@ -990,16 +1017,24 @@ class SubscribeAssistantPlus(_PluginBase):
         return ""
 
     def run_meta_check(self):
-        """元数据检查巡检：枚举订阅并委托生命周期协调器处理单订阅状态流转。"""
+        """元数据检查巡检：枚举订阅并委托生命周期协调器处理单订阅状态流转。
+
+        v1.1.0（Phase 2A）：启用单轮请求级 _meta_round_episodes 缓存，避免同订阅在
+        check_exit 与 airing_pause 内重复拉取 tmdb_episodes。
+        """
         if not self._subscribe_oper:
             return
         lifecycle = self._modules.get("lifecycle")
         detail("元数据巡检：开始")
-        for subscribe in (self._subscribe_oper.list(state="N,R,P,S") or []):
-            if resolve_subscribe_media_type(subscribe) not in (MediaType.MOVIE, MediaType.TV):
-                continue
-            if lifecycle:
-                lifecycle.handle_meta_check_subscription(subscribe)
+        self._meta_round_episodes: Optional[Dict[Tuple[Any, Any, Any], Any]] = {}
+        try:
+            for subscribe in (self._subscribe_oper.list(state="N,R,P,S") or []):
+                if resolve_subscribe_media_type(subscribe) not in (MediaType.MOVIE, MediaType.TV):
+                    continue
+                if lifecycle:
+                    lifecycle.handle_meta_check_subscription(subscribe)
+        finally:
+            self._meta_round_episodes = None
 
     @staticmethod
     def _pending_release_sources(task: dict) -> list[str]:
@@ -1063,14 +1098,39 @@ class SubscribeAssistantPlus(_PluginBase):
             timeout_manager.clear_observation(int(sid))
             timeout_manager.clear_release_token(int(sid))
 
+    # v1.0.7（Phase 1）：transfer_pending 兜底安全超时（秒），防止 MpTtdLink 崩溃丢事件导致永久卡在 P 态
+    TRANSFER_PENDING_SAFETY_TTL = 3 * 3600
+
     def run_pending_state_reconcile(self):
-        """修复增强版任务仍声明 P、但所有待定来源均已丢失的状态残留。"""
+        """修复增强版任务仍声明 P、但所有待定来源均已丢失或 transfer_pending 超过安全时限的状态残留。"""
         lifecycle = self._modules.get("lifecycle")
         if not lifecycle or not self._subscribe_oper:
             return
+        now = time.time()
+        task_data = self.get_data("subscribes") or {}
         for subscribe in (self._subscribe_oper.list(state="P") or []):
             if resolve_subscribe_media_type(subscribe) not in (MediaType.MOVIE, MediaType.TV):
                 continue
+            task = task_data.get(str(subscribe.id), {}) or {}
+            sources = task.get("pending_sources") if isinstance(task.get("pending_sources"), dict) else {}
+            tp_entry = sources.get("transfer_pending") if isinstance(sources, dict) else None
+            if isinstance(tp_entry, dict):
+                ts_raw = tp_entry.get("submitted_at") or tp_entry.get("updated_at") or tp_entry.get("since")
+                try:
+                    ts_val = float(ts_raw) if ts_raw is not None else 0.0
+                except (TypeError, ValueError):
+                    ts_val = 0.0
+                if ts_val > 0 and (now - ts_val) > self.TRANSFER_PENDING_SAFETY_TTL:
+                    logger.warning(
+                        f"待定一致性检查：{format_subscribe(subscribe)} transfer_pending 已超过 "
+                        f"{self.TRANSFER_PENDING_SAFETY_TTL // 3600}h 安全时限，执行兜底释放"
+                    )
+                    lifecycle.release_pending_source(
+                        subscribe,
+                        source="transfer_pending",
+                        reason="转存待定兜底超时（>3h）",
+                    )
+                    continue
             lifecycle.reconcile_pending(
                 subscribe,
                 reason="待定状态一致性检查",
@@ -1361,23 +1421,40 @@ class SubscribeAssistantPlus(_PluginBase):
         return None
 
     def run_no_download_check(self):
-        """无下载处理巡检：上映后超期且无下载的订阅按策略暂停、完成或删除。"""
+        """无下载处理巡检：上映后超期且无下载的订阅按策略暂停、完成或删除。
+
+        v1.1.0（Phase 2A）：前置短路，未启用策略或最近刚有下载记录的订阅直接跳过，
+        彻底消除原版每 30 分钟全量 cache=False 轰炸 TMDB 的 53.5% 无效外调。
+        """
         policy = self._modules.get("no_download_policy")
         lifecycle = self._modules.get("lifecycle")
         if not policy or not lifecycle or not self._subscribe_oper or not self._subscribe_history_oper:
             return
+        actions_cfg = getattr(self._config, "no_download_actions", None)
+        movie_days = int(getattr(self._config, "movie_no_download_days", 0) or 0)
+        tv_days = int(getattr(self._config, "tv_no_download_days", 0) or 0)
+        if not actions_cfg or (movie_days <= 0 and tv_days <= 0):
+            return
 
         detail("无下载处理巡检：开始")
+        today = datetime.date.today()
         for subscribe in (self._subscribe_oper.list(state="N,R,P") or []):
-            if resolve_subscribe_media_type(subscribe) not in (MediaType.MOVIE, MediaType.TV):
+            mtype = resolve_subscribe_media_type(subscribe)
+            if mtype not in (MediaType.MOVIE, MediaType.TV):
                 continue
-            mediainfo = self._recognize_mediainfo(subscribe)
+            limit_days = tv_days if mtype == MediaType.TV else movie_days
+            if limit_days <= 0:
+                continue
+            last_dl = self._last_download_date(subscribe)
+            if last_dl and (today - last_dl).days < limit_days:
+                continue
+            mediainfo = self._recognize_mediainfo(subscribe, force_refresh=False)
             if not mediainfo:
                 continue
             decision = policy.evaluate_detail(
                 subscribe,
                 mediainfo,
-                self._last_download_date(subscribe),
+                last_dl,
             )
             action = decision.action if decision else None
             subscribe_id = subscribe.id
@@ -1579,12 +1656,19 @@ class SubscribeAssistantPlus(_PluginBase):
         pass
 
     def _tmdb_episodes(self, tmdbid: int, season: int, episode_group: str = None):
-        """查询 TMDB 季内集信息供完成证据流水线构建 SeasonScope；不可用时返回空列表。"""
+        """查询 TMDB 季内集信息供完成证据流水线构建 SeasonScope；meta_check 单轮内复用缓存。"""
         if not self._tmdb_chain or not tmdbid or season is None:
             return []
-        return self._tmdb_chain.tmdb_episodes(
+        round_cache = getattr(self, "_meta_round_episodes", None)
+        cache_key = (tmdbid, season, episode_group)
+        if isinstance(round_cache, dict) and cache_key in round_cache:
+            return round_cache[cache_key]
+        episodes = self._tmdb_chain.tmdb_episodes(
             tmdbid=tmdbid, season=season, episode_group=episode_group
         ) or []
+        if isinstance(round_cache, dict):
+            round_cache[cache_key] = episodes
+        return episodes
 
     @staticmethod
     def _site_cache_candidates(subscribe, **kwargs):
@@ -1616,22 +1700,58 @@ class SubscribeAssistantPlus(_PluginBase):
         from app.schemas.types import MediaType
         return mediainfo.type == MediaType.TV
 
-    def _recognize_mediainfo(self, subscribe):
-        """从订阅识别 MediaInfo，供定时巡检评估完结/释放；识别失败返回 None。"""
-        if resolve_subscribe_media_type(subscribe) not in (MediaType.MOVIE, MediaType.TV):
+    def _recognize_mediainfo(self, subscribe, force_refresh: bool = False):
+        """从订阅识别 MediaInfo，供定时巡检评估完结/释放；识别失败返回 None。
+
+        v1.1.0（Phase 2A）：默认开启 MP 识别缓存（cache=True）并叠加进程内 6h TTL 缓存
+        与 15 分钟异常退避冷却，仅在显式传 force_refresh=True 时穿透刷新。
+        """
+        mtype = resolve_subscribe_media_type(subscribe)
+        if mtype not in (MediaType.MOVIE, MediaType.TV):
             return None
+        cache_key = (
+            getattr(subscribe, "media_source", None),
+            getattr(subscribe, "media_id", None),
+            mtype,
+            getattr(subscribe, "episode_group", None),
+            getattr(subscribe, "name", None),
+            getattr(subscribe, "year", None),
+        )
+        now = time.time()
+        recog_cache = getattr(self, "_recog_ttl_cache", None)
+        if recog_cache is None:
+            recog_cache = {}
+            self._recog_ttl_cache = recog_cache
+        err_cache = getattr(self, "_recog_err_cooldown", None)
+        if err_cache is None:
+            err_cache = {}
+            self._recog_err_cooldown = err_cache
+
+        if not force_refresh:
+            cached = recog_cache.get(cache_key)
+            if cached and (now - cached[0]) < self.RECOG_CACHE_TTL_SECONDS:
+                return cached[1]
+            err_until = err_cache.get(cache_key)
+            if err_until and now < err_until:
+                return None
+
         meta = build_subscribe_meta(subscribe, failure_context="媒体识别失败")
         if meta is None:
             return None
         try:
-            return self.chain.recognize_media(
+            mi = self.chain.recognize_media(
                 meta=meta, mtype=meta.type,
                 media_source=subscribe.media_source,
                 media_id=subscribe.media_id,
                 episode_group=subscribe.episode_group,
-                cache=False)
+                cache=(not force_refresh))
+            if mi is not None:
+                recog_cache[cache_key] = (now, mi)
+                err_cache.pop(cache_key, None)
+            return mi
         except Exception as err:
-            logger.warning(f"媒体识别失败：{format_subscribe(subscribe)}，错误：{redact_sensitive_text(err)}")
+            err_cache[cache_key] = now + self.RECOG_ERROR_COOLDOWN_SECONDS
+            logger.warning(f"媒体识别失败（15分钟内退避跳过）：{format_subscribe(subscribe)}，错误：{redact_sensitive_text(err)}")
             return None
 
     def _recognize_by_meta_for_recognition(self, meta_info):
@@ -1884,7 +2004,7 @@ class SubscribeAssistantPlus(_PluginBase):
         """发送无下载处理状态通知。"""
         action_name = {"pause": "暂停", "complete": "完成", "delete": "删除"}.get(action, action)
         days = self._config.tv_no_download_days if subscribe.type == "电视剧" else self._config.movie_no_download_days
-        title = f"{self._format_subscribe_desc(subscribe, mediainfo)} 近 {days} 天未有下载记录，已标记{action_name}"
+        title = f"{self._format_subscribe_desc(subscribe, mediainfo)} 近 {days} 天未有入库/下载记录，已标记{action_name}"
         self._notify_subscribe(
             title,
             score=mediainfo.vote_average,
