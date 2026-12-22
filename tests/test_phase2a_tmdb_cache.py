@@ -13,14 +13,14 @@ PLUGIN = ROOT / "plugins.v3" / "subscribeassistantplus"
 
 
 class Phase2ASapTmdbCacheTest(unittest.TestCase):
-    def test_source_and_manifest_v110_and_copy_alignment(self):
+    def test_source_and_manifest_v111_and_copy_alignment(self):
         pkg = json.loads((ROOT / "package.v3.json").read_text(encoding="utf-8"))
-        self.assertEqual(pkg["SubscribeAssistantPlus"]["version"], "1.1.0")
+        self.assertEqual(pkg["SubscribeAssistantPlus"]["version"], "1.1.2")
         self.assertIn("v1.0.7", pkg["SubscribeAssistantPlus"]["history"])
         self.assertIn("v1.1.0", pkg["SubscribeAssistantPlus"]["history"])
 
         init_src = (PLUGIN / "__init__.py").read_text(encoding="utf-8")
-        self.assertIn('plugin_version = "1.1.0"', init_src)
+        self.assertIn('plugin_version = "1.1.2"', init_src)
         self.assertIn("RECOG_CACHE_TTL_SECONDS", init_src)
         self.assertIn("RECOG_ERROR_COOLDOWN_SECONDS", init_src)
         self.assertIn("cache=(not force_refresh)", init_src)
