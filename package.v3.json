@@ -1,9 +1,10 @@
 {
   "SubscribeAssistantPlus": {
     "author": "InfinityPacer（原作者）/ 本地 fork",
-    "description": "多场景管理订阅，实现订阅全生命周期管理。本地自用版，fork 自 InfinityPacer 的订阅助手（增强版）SubscribeAssistantEnhanced v0.7.15，改名隔离并含三处修复，见插件目录 FORK.md。",
+    "description": "管理订阅全生命周期：暂停与恢复、洗版时限、缺集与完结判定。",
     "history": {
-      "v1.1.2": "膨胀封顶真实形态修正+manual锁定：真实TMDB为E01-E20全有日期（E20非finale）、唯一finale在无日期尾集E46，v1.1.1封顶未命中致恢复后又扩回51。新增有日期前缀封顶路径（连续有日期覆盖到C、C后整段无日期尾集、无未来日期、已下载齐、超7天冷却封顶到C；finale紧挨前缀不封）；manual=1且lack=0已下载齐全不被膨胀季集数冲开扩集，在追照常扩，尾集出现日期自动解锁。",
+      "v1.1.3": "插件介绍简化：只写作用，变更记录不再写进介绍。",
+      "v1.1.2": "膨胀封顶真实形态修正+manual锁定（攒批未发布）：真实TMDB为E01-E20全有日期（E20非finale）、唯一finale在无日期尾集E46，v1.1.1封顶未命中致恢复后又扩回51。新增有日期前缀封顶路径（连续有日期覆盖到C、C后整段无日期尾集、无未来日期、已下载齐、超7天冷却封顶到C；finale紧挨前缀不封）；manual=1且lack=0已下载齐全不被膨胀季集数冲开扩集，在追照常扩，尾集出现日期自动解锁。",
       "v1.1.1": "TMDB 集数膨胀假缺集修复：《现在就出发》S04 正片 finale E20 已齐、TMDB 把加更/纯享/花絮编进同季至 51 集（E21-E51 全无播出日期），只扩不缩同步与 MP 本体刷新把 total 扩到 51 缺 31 集永不完结，且已齐 20 集仍被 pre_air「开播日期未知」暂停。①集数同步扩集前查分集表，命中全部证据门槛（finale 后≥3 集尾集全无日期、全季无未来日期且最后有日期集超冷却期 14 天、start..finale 已下载齐全）时封顶到 finale，存量膨胀 total 缩回封顶并置 manual_total_episode=1 防 MP 本体再扩，尾集出现日期自动解除封顶恢复扩集；②完成信号封顶感知：无日期尾集不算未来集、封顶 finale 命中 E:finale_inflated_tail；③pre_air 已有下载证据的剧集不再因开播日期未知暂停。真连载有未来日期/next 集、中间缺集、冷却期内均不封顶。",
       "v1.1.0": "Phase 2A TMDB 缓存减负与文案对齐：① run_no_download_check 前置短路（未启用或近期有下载记录直接跳过，零外调）；② _recognize_mediainfo 默认改用 cache=True 并叠加 6h 进程内 TTL 缓存与 15m 异常退避冷却，run_meta_check 增加单轮 tmdb_episodes 复用缓存，压降 >90% 无效 TMDB 外调与超时 ERROR；③ 对齐配置页 pending/pause 联动说明及无下载通知措辞。",
       "v1.0.7": "Phase 1 止血与安全加固：①parse_date 兼容豆瓣括号后缀与时间戳，电影缺精确上映日时按历史年份/活跃记录豁免避免老片误判 pre_air 暂停；②用户手动恢复 S→R 自动写入 48h 同原因防打回保护窗口；③PendingStateCoordinator.mark_active 严格禁止覆盖 S 暂停态（含 DB 复核），系统暂停覆盖保留在途 transfer_pending 追踪，并增加 transfer_pending 3h 兜底安全超时；④priority_baselines 种子键对含 passkey/token 的 URL 做 sha256 脱敏哈希（R-08 安全修复），兼顾存量键回滚与自动清洗。",
@@ -20,6 +21,6 @@
     "level": 1,
     "name": "订阅助手（自用版）",
     "system_version": ">=3.2.14",
-    "version": "1.1.2"
+    "version": "1.1.3"
   }
 }
