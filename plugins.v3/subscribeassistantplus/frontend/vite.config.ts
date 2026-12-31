@@ -45,6 +45,7 @@ export default defineConfig(({ mode }) => {
         filename: 'remoteEntry.js',
         exposes: {
           './Config': './src/components/Config.vue',
+          './Page': './src/components/Page.vue',
         },
         shared: {
           vue: {
@@ -84,7 +85,7 @@ export default defineConfig(({ mode }) => {
     },
     build: {
       target: 'esnext',
-      minify: false,
+      minify: 'esbuild',
       cssCodeSplit: true,
       assetsInlineLimit(filePath) {
         // 联邦组件由宿主动态加载，品牌图需内联以免静态资源按宿主根路径解析。
